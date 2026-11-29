@@ -110,7 +110,7 @@ export function selfCrossing(pts) {
   return false;
 }
 
-export const TIDY = Object.freeze({ tol: 7, wallMin: 30 });
+export const TIDY = Object.freeze({ tol: 7, wallMin: 5 }); // walls as short as the app takes (5 cm since 2026-11-29)
 
 // Tidy clockwise room points: turn the room so its longest wall is straight, then walls within `tol` of straight
 // (0°/90°) become straight, walls within `tol` of each other become parallel, and a four-sided room whose two
