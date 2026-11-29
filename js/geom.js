@@ -318,3 +318,38 @@ export function wallsToShape(headings, lengths, { tol = TIDY.tol, guess = 300 } 
   if (selfCrossing(pts)) return { ok: false, error: 'lengths', notes };
   return { ok: true, points: centre(pts), wallIds, lengths: solved, notes };
 }
+
+// ------------------------------------------------------------------------------------------- sloped ceilings
+
+// How high above the floor the look line is, `dist` cm away (horizontally). Works below eye level too, so the line
+// where an upright wall turns into a slanted one can be measured even when it is lower than the phone.
+export function heightAbove(f, eye, dist) {
+  const r = Math.hypot(f.x, f.y);
+  if (!(dist > 0) || r < 1e-6) return null;
+  return eye + dist * (f.z / r);
+}
+
+function distToLine(p, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y; const len = Math.hypot(dx, dy);
+  return len < 1e-6 ? Math.hypot(p.x - a.x, p.y - a.y) : Math.abs((p.x - a.x) * dy - (p.y - a.y) * dx) / len;
+}
+
+// The slanted ceilings of a room. `corners` are world points { x, y, knee?, top? } in tapping order: `knee` is the
+// height where the slant starts above that corner, `top` the point (x, y) where the slant meets the flat ceiling.
+// The slant belongs to whichever wall at that corner the top point is farther from (the top point sits on the
+// other wall); that distance is how far the slant reaches into the room. Without a top point the wall is not known.
+// Returns [{ corner, from, to, low, run, angle }]: the wall runs between corners `from` and `to`.
+export function slopesOf(corners, ceiling) {
+  const n = corners.length; const out = [];
+  if (n < 3) return out;
+  corners.forEach((c, i) => {
+    if (!(c.knee > 0)) return;
+    const prev = (i - 1 + n) % n, next = (i + 1) % n;
+    if (!c.top) { out.push({ corner: i, from: null, to: null, low: c.knee, run: null, angle: null }); return; }
+    const dNext = distToLine(c.top, c, corners[next]), dPrev = distToLine(c.top, corners[prev], c);
+    const [from, to, run] = dNext >= dPrev ? [i, next, dNext] : [prev, i, dPrev];
+    const rise = ceiling > c.knee ? ceiling - c.knee : null;
+    out.push({ corner: i, from, to, low: c.knee, run, angle: rise && run > 0 ? Math.atan2(rise, run) / RAD : null });
+  });
+  return out;
+}

@@ -49,6 +49,8 @@ ol { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
 #plan { width: 100%; aspect-ratio: 1; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; touch-action: manipulation; }
 .toast { font-size: 1.1rem; font-weight: 700; padding: 10px 12px; border-radius: 10px; background: var(--panel); border: 2px solid var(--accent); color: var(--fg); }
 .toast[data-tone="warn"] { border-color: var(--warn); }
+.row.three { display: grid; grid-template-columns: 1fr 1fr 1fr; }
+.row.three button { padding: 12px 4px; }
 .modes { border: 1px solid var(--line); margin: 0; }
 .modes legend { font-weight: 700; padding: 0 6px; }
 .lens { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -82,31 +84,25 @@ ol { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
     <div class="panel only-sweep">
       <strong>やり方（床ぎわをなぞる）</strong>
       <ol>
-        <li>部屋の真ん中あたりに立ち、その場から動かずに体ごと回ります。</li>
-        <li>十字を、壁と床のさかい目に合わせて「なぞり始める」を押します。</li>
-        <li>さかい目にそって十字をゆっくり動かし、「ここまで」を押します。壁1つにつき1回です。</li>
-        <li>見えている所だけで大丈夫です（50cmくらいでも可）。角まで行かなくてよく、壁の順番も自由です。</li>
-        <li>全部の壁をなぞったら「できた」。角は、となりの壁どうしが交わる所として計算します。</li>
+        <li>部屋の真ん中に立ち、十字を壁と床のさかい目に合わせて「なぞり始める」。</li>
+        <li>さかい目にそって十字を動かして「ここまで」。壁1つに1回、見える所だけで大丈夫です。</li>
+        <li>全部の壁をなぞったら「できた」。</li>
       </ol>
     </div>
     <div class="panel only-wall" hidden>
       <strong>やり方（スマホを壁に当てる）</strong>
       <ol>
-        <li>スマホを立てて持ち、背中（カメラのある面）を壁にぴったり付けて「この壁を記録」を押します。</li>
-        <li>となりの壁へ順番に進み、同じように1周します（時計回りでも反時計回りでも）。</li>
-        <li>最後に、最初の壁にもう一度当てて「最初の壁に当て直す」を押すと、センサーのずれを直せます。</li>
-        <li>「できた」のあと、巻尺で測った壁の長さを入れます。2つの壁は空のままでも計算します。</li>
-        <li>壁の前に家具があるときは、壁と平行な家具の面（たんすの前面など）に当てても同じです。</li>
+        <li>スマホを立てて背中を壁にぴったり付け、「この壁を記録」。となりの壁へ順番に1周します。</li>
+        <li>最初の壁にもう一度当てて「最初の壁に当て直す」（センサーのずれを直します）。</li>
+        <li>「できた」のあと、巻尺で測った壁の長さを入れます（2つは空でも計算します）。</li>
       </ol>
     </div>
     <div class="panel only-corner" hidden>
       <strong>やり方（角を押す）</strong>
       <ol>
-        <li>部屋の真ん中に立ち、その場から動かずに体ごと回ります。</li>
-        <li>十字を床の角に合わせて「床の角」を押します。時計回りでも反時計回りでも、順番に1周します。</li>
-        <li>天井の高さを測るときは、床の角を押したあと、その真上の天井の角に十字を合わせて「天井の高さ」を押します。</li>
-        <li>床の角が家具で隠れていたら、天井の高さを測ったあとで、真上の天井の角を「天井の角」で押します。</li>
-        <li>全部押したら「できた」。</li>
+        <li>部屋の真ん中に立ち、十字を合わせて、それが何かのボタンを1回押します。床の角を順番に1周します。</li>
+        <li>天井の高さは、床の角のすぐあとに、その真上で「天井の角」を押すと測れます。</li>
+        <li>斜めの壁は、床の角 →「斜めの始まり」（折れ目）→「斜めの終わり」（平らな天井とぶつかる所）の順に押します。</li>
       </ol>
     </div>
     <button id="start" type="button" class="big">はじめる（カメラとセンサーを使う）</button>
@@ -127,9 +123,10 @@ ol { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
     <button id="touchWall" type="button" class="big only-wall" disabled hidden>この壁を記録</button>
     <button id="closeWall" type="button" class="sub only-wall" disabled hidden>最初の壁に当て直す（ずれを直す）</button>
     <button id="addFloor" type="button" class="big only-corner" disabled hidden>床の角</button>
-    <div class="row only-corner" hidden>
-      <button id="measureCeil" type="button" class="sub" disabled>天井の高さ</button>
+    <div class="row three only-corner" hidden>
       <button id="addCeil" type="button" class="sub" disabled>天井の角</button>
+      <button id="addKnee" type="button" class="sub" disabled>斜めの始まり</button>
+      <button id="addTop" type="button" class="sub" disabled>斜めの終わり</button>
     </div>
     <p class="small only-corner" id="ceilNote" hidden>天井の高さはまだです。</p>
     <div class="row">
@@ -152,6 +149,10 @@ ol { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
       <strong>壁の長さ（cm）</strong>
       <p class="small">番号は当てた順番です。巻尺で測った長さを入れると、形が変わります。2つは空のままで大丈夫です（残りから計算します）。斜めの壁は、計算まかせにせず長さを入れるほうが正確です。</p>
       <div class="lens" id="lenList"></div>
+    </div>
+    <div class="panel" id="slopeBox" hidden>
+      <strong>斜めの天井</strong>
+      <ul class="corners" id="slopeList"></ul>
     </div>
     <label for="heightOut">天井の高さ（cm）
       <input id="heightOut" type="number" inputmode="decimal" placeholder="未入力">

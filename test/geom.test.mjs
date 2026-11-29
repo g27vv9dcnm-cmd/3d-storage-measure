@@ -188,3 +188,30 @@ test('undrift takes the gyro drift back out', () => {
   near(r.drift, 8, 1e-9);
   r.headings.forEach((h, i) => near(h, trueH[i], 1e-9));
 });
+
+// ------------------------------------------------------------------------------------------- sloped ceilings
+import { heightAbove, slopesOf } from '../js/geom.js';
+
+test('heightAbove measures a point on the wall above a floor corner, below or above the phone', () => {
+  const eye = 130, dist = 300;
+  for (const h of [60, 95, 130, 180, 240]) {
+    const el = Math.atan2(h - eye, dist) * 180 / Math.PI;
+    near(heightAbove(lookDir(0, 90 + el, 0), eye, dist), h, 1e-6);
+  }
+  assert.equal(heightAbove(lookDir(0, 90, 0), eye, 0), null);
+});
+
+test('slopesOf finds which wall slants, how far and how steep', () => {
+  // 400 × 300 room; the wall along y = 0 has a slant starting at 100 cm and reaching 140 cm into the room, ceiling 240
+  const room = [{ x: 0, y: 0, knee: 100, top: { x: 3, y: 140 } }, { x: 400, y: 0 }, { x: 400, y: 300 }, { x: 0, y: 300 }];
+  const [s] = slopesOf(room, 240);
+  assert.deepEqual([s.from, s.to], [0, 1]);
+  near(s.run, 140, 1e-6); near(s.angle, 45, 1e-6); assert.equal(s.low, 100);
+  // the same slant measured from the corner at the wall's other end, tapping the other way round
+  const other = [{ x: 0, y: 300 }, { x: 400, y: 300 }, { x: 400, y: 0, knee: 100, top: { x: 398, y: 140 } }, { x: 0, y: 0 }];
+  const [o] = slopesOf(other, 240);
+  assert.deepEqual([o.from, o.to], [2, 3]); near(o.run, 140, 1e-6);
+  // no top point: only the height is known
+  const half = slopesOf([{ x: 0, y: 0, knee: 90 }, { x: 400, y: 0 }, { x: 400, y: 300 }], 240);
+  assert.deepEqual([half[0].low, half[0].run, half[0].from], [90, null, null]);
+});

@@ -1,6 +1,6 @@
 // Mini ARKit screen: settings → measure (sweep the floor line / phone against each wall / tap corners) → tidy plan → copy.
 import { lookDir, elevation, floorPoint, ceilingPoint, ceilingHeight, toRoom, tidyShape, cornerAngles, wallsOf, toOutline, selfCrossing,
-  fitLine, sweepProblem, linesToCorners, heading, undrift, wallsToShape } from './geom.js';
+  fitLine, sweepProblem, linesToCorners, heading, undrift, wallsToShape, heightAbove, slopesOf, signedArea } from './geom.js';
 
 const $ = (id) => document.getElementById(id);
 const MAX_CORNERS = 12;
@@ -113,8 +113,11 @@ function updateReadout() {
   $('touchWall').disabled = state.touches.length >= MAX_CORNERS;
   $('closeWall').disabled = state.touches.length < 3;
   $('addFloor').disabled = !fp || state.corners.length >= MAX_CORNERS;
-  $('addCeil').disabled = !cp || state.corners.length >= MAX_CORNERS;
-  $('measureCeil').disabled = !lastFloor() || !(el > 2);
+  const last = state.corners[state.corners.length - 1];
+  // 天井の角: the first press measures the ceiling height above the last corner; after that it records a corner
+  $('addCeil').disabled = state.ceiling ? (!cp || state.corners.length >= MAX_CORNERS) : (!last || !(el > 2));
+  $('addKnee').disabled = !last;
+  $('addTop').disabled = !(last && last.knee) || !(el > 2);
   drawMini();
 }
 
@@ -225,15 +228,55 @@ function say(text, tone) {
 }
 
 function measureCeiling() {
-  const f = steadyLook(), c = lastFloor();
+  const f = steadyLook(), c = state.corners[state.corners.length - 1];
   if (!f || !c) return;
   const h = ceilingHeight(f, state.eye, Math.hypot(c.x, c.y));
-  if (!h || h <= state.eye || h > 600) { $('ceilNote').textContent = 'うまく測れませんでした。直前の床の角の真上を狙ってください。'; return; }
+  if (!h || h <= state.eye || h > 600) { say('天井の高さがうまく測れませんでした。直前に押した角の真上を狙ってください。', 'warn'); return; }
   state.ceiling = Math.round(h);
   $('ceilingIn').value = String(state.ceiling);
   $('ceilNote').textContent = `天井の高さ：約 ${state.ceiling} cm`;
   say(`天井の高さを記録しました（約 ${state.ceiling} cm）`);
-  updateReadout();
+  updateCounts();
+}
+
+// 斜めの始まり: the line where the upright wall turns into a slanted one, above the last corner. It is a height on
+// the wall, never a floor point, however low it is.
+function addKnee() {
+  const f = steadyLook(), c = state.corners[state.corners.length - 1];
+  if (!f || !c) return;
+  const h = heightAbove(f, state.eye, Math.hypot(c.x, c.y));
+  const max = state.ceiling || 600;
+  if (!(h >= 10) || h >= max) {
+    say(h >= max ? '天井より高い所になりました。直前に押した角の真上にある折れ目を狙ってください。' : '床とほぼ同じ高さになりました。直前に押した角の真上にある折れ目を狙ってください。', 'warn');
+    return;
+  }
+  c.knee = Math.round(h); delete c.top;
+  say(`${state.corners.length}個目の角に、斜めの始まりを記録しました（床から ${c.knee} cm）`);
+  updateCounts();
+}
+
+// 斜めの終わり: where the slanted part meets the flat ceiling.
+function addTop() {
+  const f = steadyLook(), c = state.corners[state.corners.length - 1];
+  if (!f || !c || !c.knee) return;
+  if (!state.ceiling) { say('先に天井の高さが必要です。斜めでない壁の角で「天井の角」を押すか、最初の画面で数字を入れてください。', 'warn'); return; }
+  const p = ceilingPoint(f, state.eye, state.ceiling);
+  if (!p || Math.hypot(p.x, p.y) > FAR_CM) { say('うまく測れませんでした。斜めの壁が平らな天井とぶつかる所を狙ってください。', 'warn'); return; }
+  c.top = { x: p.x, y: p.y };
+  say(`${state.corners.length}個目の角に、斜めの終わりを記録しました`);
+  updateCounts();
+}
+
+// The slanted ceilings, with the wall each belongs to as an index of the result's outline.
+function roomSlopes() {
+  if (state.mode !== 'corner') return [];
+  const n = state.corners.length;
+  const reversed = signedArea(state.corners.map((p) => ({ x: p.x, z: -p.y }))) < 0; // as toRoom turns the list round
+  return slopesOf(state.corners, state.ceiling).map((s) => ({
+    ...s,
+    wall: s.from === null ? null : reversed ? n - 1 - s.to : s.from,
+    at: reversed ? n - 1 - s.corner : s.corner,
+  }));
 }
 
 function updateCounts() {
@@ -257,7 +300,7 @@ function renderList() {
     const label = document.createElement('span');
     if (state.mode === 'sweep') label.textContent = `${i + 1}個目の壁（${cm(c.span)} ぶん・${cm(Math.hypot(c.cx, c.cy))}先）`;
     else if (state.mode === 'wall') label.textContent = `${i + 1}個目の壁`;
-    else label.textContent = `${i + 1}個目（${c.kind === 'floor' ? '床' : '天井'}の角・${cm(Math.hypot(c.x, c.y))}先）`;
+    else label.textContent = `${i + 1}個目（${c.kind === 'floor' ? '床' : '天井'}の角・${cm(Math.hypot(c.x, c.y))}先）` + (c.knee ? `＋斜めの始まり ${c.knee} cm${c.top ? '・終わり' : ''}` : '');
     const del = document.createElement('button');
     del.type = 'button'; del.className = 'sub del'; del.textContent = '消す';
     del.addEventListener('click', () => {
@@ -412,6 +455,27 @@ function drawResult() {
     ctx.fillText(Math.round(angles[i]) + '°', X(p) + inward * bx / bl * 22, Y(p) + inward * bz / bl * 22);
   });
 
+  // slanted ceilings: a dashed line where each slant ends, and a line of text per slant
+  const ids = 'abcdefghijkl';
+  const slopes = r.wall ? [] : roomSlopes();
+  const ul = $('slopeList'); ul.textContent = '';
+  slopes.forEach((sl) => {
+    const li = document.createElement('li');
+    if (sl.wall === null) {
+      li.textContent = `角 ${ids[sl.at]}：斜めの始まり 床から ${sl.low} cm（「斜めの終わり」を押すと、幅と角度が出ます）`;
+    } else {
+      const w = walls[sl.wall];
+      li.textContent = `壁 ${ids[w.i]}–${ids[(w.i + 1) % walls.length]}：壁ぎわの高さ ${sl.low} cm、斜めの幅 約${Math.round(sl.run)} cm` + (sl.angle ? `、角度 約${Math.round(sl.angle)}°` : '');
+      const nx = -(w.b.z - w.a.z) / w.length, nz = (w.b.x - w.a.x) / w.length;
+      ctx.setLineDash([3, 4]); ctx.lineWidth = 2; ctx.strokeStyle = color('--warn');
+      ctx.beginPath(); ctx.moveTo(X(w.a) + nx * sl.run * s, Y(w.a) + nz * sl.run * s); ctx.lineTo(X(w.b) + nx * sl.run * s, Y(w.b) + nz * sl.run * s); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ul.append(li);
+  });
+  $('slopeBox').hidden = slopes.length === 0;
+  r.shown.forEach((p, i) => { if (!r.wall) { ctx.fillStyle = color('--muted'); ctx.fillText(ids[i], X(p) + Math.sign(p.x || 1) * 11, Y(p) + Math.sign(p.z || 1) * 11); } });
+
   const notes = [];
   if (r.error) notes.push(r.error + '（図は、長さを入れる前の仮の形です）');
   if (r.notes.includes('adjusted')) notes.push('入れた長さだけでは形がぴったり閉じないので、全部の壁を少しずつ直しています。');
@@ -425,6 +489,8 @@ function drawResult() {
   if (r.error) { $('json').value = ''; return; }
 
   const data = { app: '3D storage', kind: 'room-shape', outline: toOutline(r.shown), height: state.ceiling || null, eye: state.eye };
+  const done = slopes.filter((sl) => sl.wall !== null);
+  if (done.length) data.slopes = done.map((sl) => ({ wall: sl.wall, low: sl.low, run: Math.round(sl.run), angle: sl.angle ? Math.round(sl.angle) : null }));
   $('json').value = JSON.stringify(data);
 }
 
@@ -482,11 +548,15 @@ $('sweep').addEventListener('click', toggleSweep);
 $('touchWall').addEventListener('click', () => touchWall(false));
 $('closeWall').addEventListener('click', () => touchWall(true));
 $('addFloor').addEventListener('click', () => addCorner('floor'));
-$('addCeil').addEventListener('click', () => addCorner('ceiling'));
-$('measureCeil').addEventListener('click', measureCeiling);
+$('addCeil').addEventListener('click', () => (state.ceiling ? addCorner('ceiling') : measureCeiling()));
+$('addKnee').addEventListener('click', addKnee);
+$('addTop').addEventListener('click', addTop);
 $('undo').addEventListener('click', () => {
   const n = items().length;
-  if (n) { removeAt(n - 1); say(`${n}個目の${unit()}を消しました`); }
+  const last = state.mode === 'corner' ? state.corners[n - 1] : null;
+  if (last && last.top) { delete last.top; say(`${n}個目の角の、斜めの終わりを消しました`); }
+  else if (last && last.knee) { delete last.knee; say(`${n}個目の角の、斜めの始まりを消しました`); }
+  else if (n) { removeAt(n - 1); say(`${n}個目の${unit()}を消しました`); }
   updateCounts();
 });
 $('finish').addEventListener('click', () => {
