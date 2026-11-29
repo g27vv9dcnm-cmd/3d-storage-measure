@@ -1,8 +1,12 @@
 // Mini ARKit screen: settings → aim at corners and tap → tidy plan → copy.
-import { lookDir, elevation, floorPoint, ceilingPoint, ceilingHeight, toRoom, tidyShape, cornerAngles, wallsOf, toOutline } from './geom.js';
+import { lookDir, elevation, floorPoint, ceilingPoint, ceilingHeight, toRoom, tidyShape, cornerAngles, wallsOf, toOutline, selfCrossing } from './geom.js';
 
 const $ = (id) => document.getElementById(id);
 const MAX_CORNERS = 12;
+const NEAR_CM = 20;   // closer than this to the previous corner: ask for a second press
+const FAR_CM = 600;   // farther than this from where you stand: not recorded (the crosshair is probably on a wall)
+let pendingNear = null; // { x, y, kind, at } waiting for the second press
+let crossWarned = false;
 
 const state = {
   eye: 120,          // phone height above the floor, cm
@@ -94,9 +98,32 @@ function addCorner(kind) {
   if (!f) return;
   const p = kind === 'floor' ? floorPoint(f, state.eye) : ceilingPoint(f, state.eye, state.ceiling);
   if (!p) return;
+  const dist = Math.hypot(p.x, p.y);
+  if (dist > FAR_CM) {
+    say(`${cm(dist)} 先の点になったので記録しませんでした。十字が床の角に合っているか確かめてください。`, 'warn');
+    return;
+  }
+  const prev = state.corners[state.corners.length - 1];
+  const gap = prev ? Math.hypot(p.x - prev.x, p.y - prev.y) : Infinity;
+  const confirmed = pendingNear && Date.now() - pendingNear.at < 5000;
+  if (gap < NEAR_CM && !confirmed) {
+    pendingNear = { at: Date.now() };
+    say(`直前の角とほぼ同じ場所です（${Math.round(gap)} cm）。別の角なら、もう一度押してください。`, 'warn');
+    return;
+  }
+  pendingNear = null;
   state.corners.push({ x: p.x, y: p.y, kind });
-  buzz();
+  crossWarned = false;
+  say(`${state.corners.length}個目の角を記録しました`);
   updateCounts();
+}
+
+// The big message under the camera.
+function say(text, tone) {
+  const el = $('toast');
+  el.textContent = text;
+  el.dataset.tone = tone || 'ok';
+  el.hidden = false;
 }
 
 function measureCeiling() {
@@ -107,19 +134,39 @@ function measureCeiling() {
   state.ceiling = Math.round(h);
   $('ceilingIn').value = String(state.ceiling);
   $('ceilNote').textContent = `天井の高さ：約 ${state.ceiling} cm`;
-  buzz();
+  say(`天井の高さを記録しました（約 ${state.ceiling} cm）`);
   updateReadout();
 }
-
-function buzz() { try { navigator.vibrate?.(30); } catch (e) { /* not on iPhone */ } }
 
 function updateCounts() {
   const n = state.corners.length;
   $('count').textContent = `角 ${n} / ${MAX_CORNERS}`;
   $('undo').disabled = n === 0;
   $('finish').disabled = n < 3;
+  renderList();
   updateReadout();
   drawMini();
+}
+
+// The corners so far, newest first, each with a delete button.
+function renderList() {
+  const ul = $('cornerList');
+  ul.textContent = '';
+  state.corners.forEach((c, i) => {
+    const li = document.createElement('li');
+    const label = document.createElement('span');
+    label.textContent = `${i + 1}個目（${c.kind === 'floor' ? '床' : '天井'}の角・${cm(Math.hypot(c.x, c.y))}先）`;
+    const del = document.createElement('button');
+    del.type = 'button'; del.className = 'sub del'; del.textContent = '消す';
+    del.addEventListener('click', () => {
+      state.corners.splice(i, 1); pendingNear = null; crossWarned = false;
+      say(`${i + 1}個目の角を消しました`);
+      updateCounts();
+    });
+    li.append(label, del);
+    ul.prepend(li);
+  });
+  $('listBox').hidden = state.corners.length === 0;
 }
 
 // Small live plan: you in the middle, the corners so far, and where the crosshair points.
@@ -257,8 +304,19 @@ $('start').addEventListener('click', () => {
 $('addFloor').addEventListener('click', () => addCorner('floor'));
 $('addCeil').addEventListener('click', () => addCorner('ceiling'));
 $('measureCeil').addEventListener('click', measureCeiling);
-$('undo').addEventListener('click', () => { state.corners.pop(); updateCounts(); });
-$('finish').addEventListener('click', () => { state.locked.clear(); show('result'); drawResult(); });
+$('undo').addEventListener('click', () => {
+  const n = state.corners.length; state.corners.pop(); pendingNear = null; crossWarned = false;
+  if (n) say(`${n}個目の角を消しました`);
+  updateCounts();
+});
+$('finish').addEventListener('click', () => {
+  if (selfCrossing(toRoom(state.corners)) && !crossWarned) {
+    crossWarned = true;
+    say('壁が交差しています。角の順番がとんだか、まちがえた角があるかもしれません。一覧で消すか、このまま見るならもう一度「できた」を押してください。', 'warn');
+    return;
+  }
+  state.locked.clear(); show('result'); drawResult();
+});
 $('back').addEventListener('click', () => { show('measure'); updateCounts(); });
 $('restart').addEventListener('click', () => { state.corners = []; state.locked.clear(); show('measure'); updateCounts(); });
 $('tidyIn').addEventListener('change', () => { state.tidy = $('tidyIn').checked; drawResult(); });

@@ -47,6 +47,11 @@ button:focus-visible { outline: 3px solid var(--fg); outline-offset: 2px; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: grid; gap: 8px; }
 ol { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
 #plan { width: 100%; aspect-ratio: 1; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; touch-action: manipulation; }
+.toast { font-size: 1.1rem; font-weight: 700; padding: 10px 12px; border-radius: 10px; background: var(--panel); border: 2px solid var(--accent); color: var(--fg); }
+.toast[data-tone="warn"] { border-color: var(--warn); }
+.corners { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.corners li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.corners .del { padding: 6px 12px; flex: none; }
 .check { display: flex; gap: 8px; align-items: center; font-weight: 600; }
 </style>
 </head>
@@ -86,6 +91,7 @@ ol { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
       <span class="count" id="count">角 0 / 12</span>
       <div class="readout" id="readout">センサーを待っています</div>
     </div>
+    <p class="toast" id="toast" role="status" aria-live="polite" hidden></p>
     <p class="small" id="sensorNote" hidden></p>
     <button id="addFloor" type="button" class="big" disabled>床の角</button>
     <div class="row">
@@ -96,6 +102,10 @@ ol { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
     <div class="row">
       <button id="undo" type="button" class="sub" disabled>1つ戻す</button>
       <button id="finish" type="button" disabled>できた</button>
+    </div>
+    <div class="panel" id="listBox" hidden>
+      <strong>記録した角</strong>
+      <ul class="corners" id="cornerList"></ul>
     </div>
   </section>
 
