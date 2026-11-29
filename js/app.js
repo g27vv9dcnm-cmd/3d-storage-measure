@@ -1,5 +1,6 @@
-// Mini ARKit screen: settings → aim at corners and tap → tidy plan → copy.
-import { lookDir, elevation, floorPoint, ceilingPoint, ceilingHeight, toRoom, tidyShape, cornerAngles, wallsOf, toOutline, selfCrossing } from './geom.js';
+// Mini ARKit screen: settings → measure (sweep the floor line / phone against each wall / tap corners) → tidy plan → copy.
+import { lookDir, elevation, floorPoint, ceilingPoint, ceilingHeight, toRoom, tidyShape, cornerAngles, wallsOf, toOutline, selfCrossing,
+  fitLine, sweepProblem, linesToCorners, heading, undrift, wallsToShape } from './geom.js';
 
 const $ = (id) => document.getElementById(id);
 const MAX_CORNERS = 12;
@@ -9,6 +10,12 @@ let pendingNear = null; // { x, y, kind, at } waiting for the second press
 let crossWarned = false;
 
 const state = {
+  mode: 'sweep',     // 'sweep' (trace the floor line) | 'wall' (phone against each wall) | 'corner' (tap corners)
+  sweeping: null,    // floor points of the sweep in progress, or null
+  lines: [],         // sweep mode: one fitted line per wall, in any order
+  touches: [],       // wall mode: { h: heading into the wall, t: time } in walking order
+  close: null,       // wall mode: wall 1 touched again at the end { h, t }, to take the gyro drift out
+  lengths: [],       // wall mode: typed length per touched wall (cm) or null
   eye: 120,          // phone height above the floor, cm
   ceiling: null,     // ceiling height, cm (typed or measured)
   corners: [],       // { x, y, kind: 'floor' | 'ceiling' } in world cm, in tapping order
@@ -22,6 +29,20 @@ const state = {
 function show(view) {
   for (const id of ['setup', 'measure', 'result']) $(id).hidden = id !== view;
 }
+
+// Show only the instructions and buttons of the chosen way of measuring.
+function applyMode() {
+  for (const m of ['sweep', 'wall', 'corner']) {
+    document.querySelectorAll('.only-' + m).forEach((el) => { el.hidden = state.mode !== m; });
+  }
+  $('listTitle').textContent = state.mode === 'corner' ? '記録した角' : '記録した壁';
+  $('lockHint').hidden = state.mode === 'wall';
+  $('lenBox').hidden = state.mode !== 'wall';
+}
+
+// What has been recorded so far, whichever way of measuring.
+function items() { return state.mode === 'sweep' ? state.lines : state.mode === 'wall' ? state.touches : state.corners; }
+const unit = () => (state.mode === 'corner' ? '角' : '壁');
 
 function readNumber(input) {
   const v = Number(String(input.value).trim());
@@ -37,6 +58,10 @@ function onOrient(e) {
   state.recent.push(f);
   if (state.recent.length > 8) state.recent.shift();
   if (!state.sensors) { state.sensors = true; $('sensorNote').hidden = true; }
+  if (state.sweeping) {
+    const p = floorPoint(f, state.eye);
+    if (p && Math.hypot(p.x, p.y) <= FAR_CM) state.sweeping.push(p);
+  }
   updateReadout();
 }
 
@@ -81,7 +106,12 @@ function updateReadout() {
   if (fp) text = `床まで ${cm(Math.hypot(fp.x, fp.y))}（下向き ${Math.round(-el)}°）`;
   else if (cp) text = `天井の角まで ${cm(Math.hypot(cp.x, cp.y))}（上向き ${Math.round(el)}°）`;
   else text = el > 0 ? `上向き ${Math.round(el)}°` : `もっと下に向けてください（${Math.round(el)}°）`;
+  if (state.mode === 'wall') text = Math.abs(el) <= UPRIGHT_DEG ? '壁に当てたら「この壁を記録」' : `スマホを立ててください（傾き ${Math.round(el)}°）`;
+  if (state.sweeping) text = `なぞっています… ${state.sweeping.length}点`;
   $('readout').textContent = text;
+  $('sweep').disabled = !state.sweeping && (!fp || state.lines.length >= MAX_CORNERS);
+  $('touchWall').disabled = state.touches.length >= MAX_CORNERS;
+  $('closeWall').disabled = state.touches.length < 3;
   $('addFloor').disabled = !fp || state.corners.length >= MAX_CORNERS;
   $('addCeil').disabled = !cp || state.corners.length >= MAX_CORNERS;
   $('measureCeil').disabled = !lastFloor() || !(el > 2);
@@ -118,6 +148,74 @@ function addCorner(kind) {
   updateCounts();
 }
 
+// ---- sweep mode: trace where a wall meets the floor
+function toggleSweep() {
+  if (!state.sweeping) {
+    state.sweeping = [];
+    $('sweep').textContent = 'ここまで（この壁を記録）';
+    say('さかい目にそって、十字をゆっくり動かしてください。');
+    updateReadout();
+    return;
+  }
+  const line = fitLine(state.sweeping);
+  state.sweeping = null;
+  $('sweep').textContent = 'なぞり始める';
+  const why = sweepProblem(line);
+  if (why === 'short') say('なぞった長さが短すぎます。30cm以上、ゆっくりなぞってください。', 'warn');
+  else if (why === 'wobbly') say('線がまっすぐになりませんでした。壁1つぶんだけを、もう一度なぞってください。', 'warn');
+  else {
+    state.lines.push(line);
+    say(`${state.lines.length}個目の壁を記録しました（${cm(line.span)} ぶん）`);
+  }
+  updateCounts();
+}
+
+// The corners the swept walls give, or a message why not yet.
+function sweepCorners() {
+  const r = linesToCorners(state.lines);
+  if (!r.error) return r;
+  const names = (r.walls || []).map((i) => `${i + 1}個目`).join('と');
+  const text = r.error === 'few' ? '壁を3つ以上なぞってください。'
+    : `${names}の壁がとなりどうしになり、交わる所が決まりません。その間の壁をなぞり忘れていないか確かめてください。`;
+  return { error: r.error, text };
+}
+
+// ---- wall mode: the phone's back flat against each wall
+const UPRIGHT_DEG = 25;
+function touchWall(closing) {
+  const f = steadyLook();
+  if (!f) { say('センサーを待っています。スマホを少し動かしてください。', 'warn'); return; }
+  if (Math.abs(elevation(f)) > UPRIGHT_DEG) { say('スマホを立てて、背中を壁にぴったり付けてから押してください。', 'warn'); return; }
+  const h = heading(f), now = Date.now();
+  const turn = (a, b) => Math.abs(((((a - b + 180) % 360) + 360) % 360) - 180);
+  if (closing) {
+    const d = turn(h, state.touches[0].h);
+    if (d > 25) { say(`最初の壁と向きが ${Math.round(d)}° ちがいます。最初に当てた壁に当てているか確かめてください。`, 'warn'); return; }
+    state.close = { h, t: now };
+    say(`ずれを直しました（1周で約 ${Math.round(d)}°）`);
+    updateCounts();
+    return;
+  }
+  const prev = state.touches[state.touches.length - 1];
+  const confirmed = pendingNear && now - pendingNear.at < 5000;
+  if (prev && turn(h, prev.h) < 10 && !confirmed) {
+    pendingNear = { at: now };
+    say('直前の壁とほぼ同じ向きです。別の壁なら、もう一度押してください。', 'warn');
+    return;
+  }
+  pendingNear = null;
+  state.touches.push({ h, t: now });
+  state.lengths.push(null);
+  state.close = null; // a wall added after closing: close again at the end
+  say(`${state.touches.length}個目の壁を記録しました`);
+  updateCounts();
+}
+
+function wallHeadings() {
+  const hs = state.touches.map((w) => w.h);
+  return state.close ? undrift(hs, state.touches.map((w) => w.t), state.close.h, state.close.t).headings : hs;
+}
+
 // The big message under the camera.
 function say(text, tone) {
   const el = $('toast');
@@ -139,34 +237,43 @@ function measureCeiling() {
 }
 
 function updateCounts() {
-  const n = state.corners.length;
-  $('count').textContent = `角 ${n} / ${MAX_CORNERS}`;
+  const n = items().length;
+  $('count').textContent = `${unit()} ${n} / ${MAX_CORNERS}`;
   $('undo').disabled = n === 0;
   $('finish').disabled = n < 3;
+  $('closeWall').textContent = state.close ? '最初の壁に当て直す（ずれを直しました）' : '最初の壁に当て直す（ずれを直す）';
   renderList();
   updateReadout();
   drawMini();
 }
 
-// The corners so far, newest first, each with a delete button.
+// What was recorded so far, newest first, each with a delete button.
 function renderList() {
   const ul = $('cornerList');
   ul.textContent = '';
-  state.corners.forEach((c, i) => {
+  const list = items();
+  list.forEach((c, i) => {
     const li = document.createElement('li');
     const label = document.createElement('span');
-    label.textContent = `${i + 1}個目（${c.kind === 'floor' ? '床' : '天井'}の角・${cm(Math.hypot(c.x, c.y))}先）`;
+    if (state.mode === 'sweep') label.textContent = `${i + 1}個目の壁（${cm(c.span)} ぶん・${cm(Math.hypot(c.cx, c.cy))}先）`;
+    else if (state.mode === 'wall') label.textContent = `${i + 1}個目の壁`;
+    else label.textContent = `${i + 1}個目（${c.kind === 'floor' ? '床' : '天井'}の角・${cm(Math.hypot(c.x, c.y))}先）`;
     const del = document.createElement('button');
     del.type = 'button'; del.className = 'sub del'; del.textContent = '消す';
     del.addEventListener('click', () => {
-      state.corners.splice(i, 1); pendingNear = null; crossWarned = false;
-      say(`${i + 1}個目の角を消しました`);
+      removeAt(i);
+      say(`${i + 1}個目の${unit()}を消しました`);
       updateCounts();
     });
     li.append(label, del);
     ul.prepend(li);
   });
-  $('listBox').hidden = state.corners.length === 0;
+  $('listBox').hidden = list.length === 0;
+}
+
+function removeAt(i) {
+  items().splice(i, 1); pendingNear = null; crossWarned = false;
+  if (state.mode === 'wall') { state.lengths.splice(i, 1); state.close = null; }
 }
 
 // Small live plan: you in the middle, the corners so far, and where the crosshair points.
@@ -174,10 +281,17 @@ function drawMini() {
   const cv = $('mini'); const ctx = cv.getContext('2d');
   const W = cv.width, H = cv.height;
   ctx.clearRect(0, 0, W, H);
-  const pts = state.corners.map((c) => ({ x: c.x, y: c.y }));
+  if (state.mode === 'wall') { drawMiniWalls(ctx, W, H); return; }
+  let pts = state.corners.map((c) => ({ x: c.x, y: c.y }));
+  let segs = [];
+  if (state.mode === 'sweep') {
+    segs = state.lines.map((l) => [{ x: l.cx - l.dx * l.span / 2, y: l.cy - l.dy * l.span / 2 }, { x: l.cx + l.dx * l.span / 2, y: l.cy + l.dy * l.span / 2 }]);
+    const r = linesToCorners(state.lines);
+    pts = r.error ? [] : [...r.points, r.points[0]];
+  }
   let aim = null;
   if (state.look) aim = floorPoint(state.look, state.eye) || (state.ceiling && ceilingPoint(state.look, state.eye, state.ceiling));
-  const all = [...pts, { x: 0, y: 0 }, ...(aim ? [aim] : [])];
+  const all = [...pts, ...segs.flat(), { x: 0, y: 0 }, ...(aim ? [aim] : [])];
   const r = Math.max(150, ...all.map((p) => Math.max(Math.abs(p.x), Math.abs(p.y))));
   const s = (Math.min(W, H) / 2 - 12) / r;
   const X = (p) => W / 2 + p.x * s, Y = (p) => H / 2 - p.y * s;
@@ -187,6 +301,9 @@ function drawMini() {
   ctx.beginPath();
   pts.forEach((p, i) => (i ? ctx.lineTo(X(p), Y(p)) : ctx.moveTo(X(p), Y(p))));
   ctx.stroke();
+  ctx.lineWidth = 5;
+  segs.forEach(([a, b]) => { ctx.beginPath(); ctx.moveTo(X(a), Y(a)); ctx.lineTo(X(b), Y(b)); ctx.stroke(); });
+  if (state.sweeping) { ctx.fillStyle = '#ff3b30'; state.sweeping.forEach((p) => ctx.fillRect(X(p) - 1, Y(p) - 1, 2, 2)); }
   ctx.fillStyle = css.getPropertyValue('--accent');
   pts.forEach((p) => { ctx.beginPath(); ctx.arc(X(p), Y(p), 4, 0, 7); ctx.fill(); });
   ctx.fillStyle = css.getPropertyValue('--fg');
@@ -196,9 +313,39 @@ function drawMini() {
   }
 }
 
+// Wall mode: the shape so far (lengths not typed yet are a guess), with each wall's number.
+function drawMiniWalls(ctx, W, H) {
+  const r = state.touches.length >= 3 ? wallsToShape(wallHeadings(), state.lengths) : null;
+  if (!r || !r.ok) return;
+  const ext = Math.max(...r.points.map((p) => Math.max(Math.abs(p.x), Math.abs(p.z))));
+  const s = (Math.min(W, H) / 2 - 22) / ext;
+  const X = (p) => W / 2 + p.x * s, Y = (p) => H / 2 + p.z * s;
+  const css = getComputedStyle(document.documentElement);
+  ctx.lineWidth = 3; ctx.strokeStyle = css.getPropertyValue('--accent');
+  ctx.beginPath(); r.points.forEach((p, i) => (i ? ctx.lineTo(X(p), Y(p)) : ctx.moveTo(X(p), Y(p)))); ctx.closePath(); ctx.stroke();
+  ctx.fillStyle = css.getPropertyValue('--fg'); ctx.font = 'bold 13px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  wallsOf(r.points).forEach((w) => {
+    const nx = -(w.b.z - w.a.z) / w.length, nz = (w.b.x - w.a.x) / w.length;
+    ctx.fillText(String(r.wallIds[w.i] + 1), X({ x: (w.a.x + w.b.x) / 2 }) - nx * 11, Y({ z: (w.a.z + w.b.z) / 2 }) - nz * 11);
+  });
+}
+
 // ------------------------------------------------------------------------------------------- result
 
+const WALL_ERRORS = {
+  open: '長さを入れていない壁どうしが平行なので、形が決まりません。そのうち1つの長さを入れてください。',
+  lengths: '入れた長さでは部屋の形になりません。数字と、壁の番号を確かめてください。',
+  order: '壁の向きが1周になっていません。となりの壁へ順番に、全部の壁に当てたか確かめてください。',
+};
+
 function result() {
+  if (state.mode === 'wall') {
+    const hs = wallHeadings(), opts = { tol: state.tidy ? undefined : 0 };
+    let r = wallsToShape(hs, state.lengths, opts), error = null;
+    if (!r.ok) { error = WALL_ERRORS[r.error] || WALL_ERRORS.lengths; r = wallsToShape(hs, state.lengths.map(() => null), opts); }
+    if (!r.ok) return { raw: [], shown: [], notes: [], error: error || WALL_ERRORS.order, wall: true };
+    return { raw: r.points, shown: r.points, notes: r.notes, wallIds: r.wallIds, solved: r.lengths, error, wall: true };
+  }
   const raw = toRoom(state.corners);
   if (!state.tidy) {
     const t = tidyShape(raw, { tol: 0 }); // same turn and centre, no tidying
@@ -220,6 +367,8 @@ function drawResult() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const W = cssW, H = cssW;
   ctx.clearRect(0, 0, W, H);
+  if (!r.shown.length) { $('tidyNote').textContent = r.error; $('json').value = ''; $('copy').disabled = true; return; }
+  $('copy').disabled = !!r.error;
   const all = [...r.raw, ...r.shown];
   const ext = Math.max(100, ...all.map((p) => Math.max(Math.abs(p.x), Math.abs(p.z))));
   const s = (W / 2 - 40) / ext;
@@ -229,7 +378,7 @@ function drawResult() {
   const color = (n) => css.getPropertyValue(n).trim();
 
   const path = (pts) => { ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(X(p), Y(p)) : ctx.moveTo(X(p), Y(p)))); ctx.closePath(); };
-  if (state.tidy) {
+  if (state.tidy && !r.wall) {
     ctx.setLineDash([5, 5]); ctx.lineWidth = 1.5; ctx.strokeStyle = color('--muted');
     path(r.raw); ctx.stroke(); ctx.setLineDash([]);
   }
@@ -249,7 +398,9 @@ function drawResult() {
     const mx = (w.a.x + w.b.x) / 2, mz = (w.a.z + w.b.z) / 2;
     const nx = -(w.b.z - w.a.z) / w.length, nz = (w.b.x - w.a.x) / w.length; // points into the room
     ctx.fillStyle = color('--fg');
-    ctx.fillText('約' + cm(w.length), X({ x: mx, z: mz }) - nx * 16, Y({ x: mx, z: mz }) - nz * 16);
+    let text = '約' + cm(w.length);
+    if (r.wall) { const id = r.wallIds[w.i]; text = `${id + 1}：` + (state.lengths[id] && !r.error ? cm(w.length) : '約' + cm(w.length)); }
+    ctx.fillText(text, X({ x: mx, z: mz }) - nx * 18, Y({ x: mx, z: mz }) - nz * 18);
   });
   // corner angles, inside the room
   const angles = cornerAngles(r.shown);
@@ -262,19 +413,23 @@ function drawResult() {
   });
 
   const notes = [];
+  if (r.error) notes.push(r.error + '（図は、長さを入れる前の仮の形です）');
+  if (r.notes.includes('adjusted')) notes.push('入れた長さだけでは形がぴったり閉じないので、全部の壁を少しずつ直しています。');
+  if (r.wall && state.close === null) notes.push('最初の壁に当て直していないので、センサーのずれは直していません。');
   if (r.notes.includes('failed')) notes.push('形をそろえるとおかしな形になるので、測ったままの形にしています。');
   if (r.notes.includes('straight')) notes.push('ほぼまっすぐの壁をそろえました。');
   if (r.notes.includes('parallel')) notes.push('ほぼ平行の壁を平行にしました。');
   if (r.notes.includes('symmetric')) notes.push('左右対称の台形にしました。');
   if (state.locked.size) notes.push('赤い点線の壁は、そろえずに測ったままの向きです。');
   $('tidyNote').textContent = notes.join(' ') || (state.tidy ? 'そろえる所はありませんでした。' : '測ったままの形です（点線なし）。');
+  if (r.error) { $('json').value = ''; return; }
 
   const data = { app: '3D storage', kind: 'room-shape', outline: toOutline(r.shown), height: state.ceiling || null, eye: state.eye };
   $('json').value = JSON.stringify(data);
 }
 
 function pickWall(ev) {
-  const r = lastResult; if (!r || !r.view || !state.tidy) return;
+  const r = lastResult; if (!r || !r.view || !state.tidy || r.wall) return;
   const rect = $('plan').getBoundingClientRect();
   const px = ev.clientX - rect.left, py = ev.clientY - rect.top;
   let best = null;
@@ -290,26 +445,58 @@ function pickWall(ev) {
   drawResult();
 }
 
+// Wall mode: one length field per touched wall.
+function renderLengths() {
+  const box = $('lenList');
+  box.textContent = '';
+  if (state.mode !== 'wall') return;
+  state.touches.forEach((w, i) => {
+    const label = document.createElement('label');
+    label.textContent = `壁${i + 1}`;
+    const input = document.createElement('input');
+    input.type = 'number'; input.inputMode = 'decimal'; input.min = '5'; input.placeholder = '空なら計算';
+    input.value = state.lengths[i] ? String(state.lengths[i]) : '';
+    input.addEventListener('input', () => { state.lengths[i] = readNumber(input); drawResult(); });
+    label.append(input);
+    box.append(label);
+  });
+}
+
 // ------------------------------------------------------------------------------------------- wiring
+
+document.querySelectorAll('input[name="mode"]').forEach((el) => el.addEventListener('change', () => {
+  if (el.checked) { state.mode = el.value; applyMode(); }
+}));
 
 $('start').addEventListener('click', () => {
   state.eye = readNumber($('eyeIn')) || 120;
   state.ceiling = readNumber($('ceilingIn'));
   if (state.ceiling && state.ceiling <= state.eye) state.ceiling = null;
   $('ceilNote').textContent = state.ceiling ? `天井の高さ：${state.ceiling} cm` : '天井の高さはまだです。';
+  applyMode();
   show('measure');
   startSensors(); // the motion permission must be asked straight from this tap
   updateCounts();
 });
+$('sweep').addEventListener('click', toggleSweep);
+$('touchWall').addEventListener('click', () => touchWall(false));
+$('closeWall').addEventListener('click', () => touchWall(true));
 $('addFloor').addEventListener('click', () => addCorner('floor'));
 $('addCeil').addEventListener('click', () => addCorner('ceiling'));
 $('measureCeil').addEventListener('click', measureCeiling);
 $('undo').addEventListener('click', () => {
-  const n = state.corners.length; state.corners.pop(); pendingNear = null; crossWarned = false;
-  if (n) say(`${n}個目の角を消しました`);
+  const n = items().length;
+  if (n) { removeAt(n - 1); say(`${n}個目の${unit()}を消しました`); }
   updateCounts();
 });
 $('finish').addEventListener('click', () => {
+  if (state.sweeping) toggleSweep();
+  if (state.mode === 'sweep') {
+    const r = sweepCorners();
+    if (r.error) { say(r.text, 'warn'); return; }
+    state.corners = r.points.map((p) => ({ x: p.x, y: p.y, kind: 'floor' }));
+  }
+  if (state.mode === 'wall') { state.locked.clear(); renderLengths(); show('result'); drawResult(); return; }
   if (selfCrossing(toRoom(state.corners)) && !crossWarned) {
     crossWarned = true;
     say('壁が交差しています。角の順番がとんだか、まちがえた角があるかもしれません。一覧で消すか、このまま見るならもう一度「できた」を押してください。', 'warn');
@@ -318,7 +505,10 @@ $('finish').addEventListener('click', () => {
   state.locked.clear(); show('result'); drawResult();
 });
 $('back').addEventListener('click', () => { show('measure'); updateCounts(); });
-$('restart').addEventListener('click', () => { state.corners = []; state.locked.clear(); show('measure'); updateCounts(); });
+$('restart').addEventListener('click', () => {
+  state.corners = []; state.lines = []; state.touches = []; state.lengths = []; state.close = null; state.sweeping = null;
+  state.locked.clear(); $('toast').hidden = true; show('measure'); updateCounts();
+});
 $('tidyIn').addEventListener('change', () => { state.tidy = $('tidyIn').checked; drawResult(); });
 $('heightOut').addEventListener('change', () => { state.ceiling = readNumber($('heightOut')); drawResult(); });
 $('plan').addEventListener('click', pickWall);
@@ -332,6 +522,8 @@ $('copy').addEventListener('click', () => {
 new MutationObserver(() => { if (!$('result').hidden) $('heightOut').value = state.ceiling ? String(state.ceiling) : ''; })
   .observe($('result'), { attributes: true, attributeFilter: ['hidden'] });
 window.addEventListener('resize', () => { if (!$('result').hidden) drawResult(); });
+
+applyMode();
 
 // For checking on a computer without sensors: ?demo exposes the state so a test can feed orientation events.
 if (new URLSearchParams(location.search).has('demo')) {

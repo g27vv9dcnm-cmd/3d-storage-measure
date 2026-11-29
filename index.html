@@ -49,6 +49,10 @@ ol { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
 #plan { width: 100%; aspect-ratio: 1; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; touch-action: manipulation; }
 .toast { font-size: 1.1rem; font-weight: 700; padding: 10px 12px; border-radius: 10px; background: var(--panel); border: 2px solid var(--accent); color: var(--fg); }
 .toast[data-tone="warn"] { border-color: var(--warn); }
+.modes { border: 1px solid var(--line); margin: 0; }
+.modes legend { font-weight: 700; padding: 0 6px; }
+.lens { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.lens label { margin: 0; }
 .corners { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .corners li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .corners .del { padding: 6px 12px; flex: none; }
@@ -59,7 +63,13 @@ ol { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
 <main>
   <section id="setup">
     <h1>部屋の形を測る（ミニARKit 試作）</h1>
-    <p class="muted">部屋の真ん中に立ち、画面の十字を床の角に合わせてタップしていきます。スマホの向きと傾きから角の位置を計算します。データはこのスマホの中だけで使い、どこにも送りません。</p>
+    <p class="muted">スマホの向きと傾きから、部屋の形を計算します。測り方は3つあり、下で選べます。データはこのスマホの中だけで使い、どこにも送りません。</p>
+    <fieldset class="panel modes">
+      <legend>測り方</legend>
+      <label class="check"><input type="radio" name="mode" value="sweep" checked> 床ぎわをなぞる（壁と床のさかい目を十字でなぞる）</label>
+      <label class="check"><input type="radio" name="mode" value="wall"> スマホを壁に当てる（壁ごとに1回。長さは自分で入れる）</label>
+      <label class="check"><input type="radio" name="mode" value="corner"> 角を押す（前からの方法）</label>
+    </fieldset>
     <div class="panel">
       <label for="eyeIn">スマホを持つ高さ（床から画面まで, cm）
         <input id="eyeIn" type="number" inputmode="decimal" value="120" min="30" max="250">
@@ -69,8 +79,28 @@ ol { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
         <input id="ceilingIn" type="number" inputmode="decimal" placeholder="空なら、あとで測れます" min="150" max="600">
       </label>
     </div>
-    <div class="panel">
-      <strong>やり方</strong>
+    <div class="panel only-sweep">
+      <strong>やり方（床ぎわをなぞる）</strong>
+      <ol>
+        <li>部屋の真ん中あたりに立ち、その場から動かずに体ごと回ります。</li>
+        <li>十字を、壁と床のさかい目に合わせて「なぞり始める」を押します。</li>
+        <li>さかい目にそって十字をゆっくり動かし、「ここまで」を押します。壁1つにつき1回です。</li>
+        <li>見えている所だけで大丈夫です（50cmくらいでも可）。角まで行かなくてよく、壁の順番も自由です。</li>
+        <li>全部の壁をなぞったら「できた」。角は、となりの壁どうしが交わる所として計算します。</li>
+      </ol>
+    </div>
+    <div class="panel only-wall" hidden>
+      <strong>やり方（スマホを壁に当てる）</strong>
+      <ol>
+        <li>スマホを立てて持ち、背中（カメラのある面）を壁にぴったり付けて「この壁を記録」を押します。</li>
+        <li>となりの壁へ順番に進み、同じように1周します（時計回りでも反時計回りでも）。</li>
+        <li>最後に、最初の壁にもう一度当てて「最初の壁に当て直す」を押すと、センサーのずれを直せます。</li>
+        <li>「できた」のあと、巻尺で測った壁の長さを入れます。2つの壁は空のままでも計算します。</li>
+        <li>壁の前に家具があるときは、壁と平行な家具の面（たんすの前面など）に当てても同じです。</li>
+      </ol>
+    </div>
+    <div class="panel only-corner" hidden>
+      <strong>やり方（角を押す）</strong>
       <ol>
         <li>部屋の真ん中に立ち、その場から動かずに体ごと回ります。</li>
         <li>十字を床の角に合わせて「床の角」を押します。時計回りでも反時計回りでも、順番に1周します。</li>
@@ -88,23 +118,26 @@ ol { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
       <video id="video" playsinline muted autoplay hidden></video>
       <div class="cross" aria-hidden="true"></div>
       <canvas id="mini" class="mini" width="240" height="240" aria-label="ここまでの角"></canvas>
-      <span class="count" id="count">角 0 / 12</span>
+      <span class="count" id="count">壁 0 / 12</span>
       <div class="readout" id="readout">センサーを待っています</div>
     </div>
     <p class="toast" id="toast" role="status" aria-live="polite" hidden></p>
     <p class="small" id="sensorNote" hidden></p>
-    <button id="addFloor" type="button" class="big" disabled>床の角</button>
-    <div class="row">
+    <button id="sweep" type="button" class="big only-sweep" disabled>なぞり始める</button>
+    <button id="touchWall" type="button" class="big only-wall" disabled hidden>この壁を記録</button>
+    <button id="closeWall" type="button" class="sub only-wall" disabled hidden>最初の壁に当て直す（ずれを直す）</button>
+    <button id="addFloor" type="button" class="big only-corner" disabled hidden>床の角</button>
+    <div class="row only-corner" hidden>
       <button id="measureCeil" type="button" class="sub" disabled>天井の高さ</button>
       <button id="addCeil" type="button" class="sub" disabled>天井の角</button>
     </div>
-    <p class="small" id="ceilNote">天井の高さはまだです。</p>
+    <p class="small only-corner" id="ceilNote" hidden>天井の高さはまだです。</p>
     <div class="row">
       <button id="undo" type="button" class="sub" disabled>1つ戻す</button>
       <button id="finish" type="button" disabled>できた</button>
     </div>
     <div class="panel" id="listBox" hidden>
-      <strong>記録した角</strong>
+      <strong id="listTitle">記録した角</strong>
       <ul class="corners" id="cornerList"></ul>
     </div>
   </section>
@@ -114,14 +147,19 @@ ol { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
     <canvas id="plan" aria-label="部屋の平面図"></canvas>
     <label class="check"><input id="tidyIn" type="checkbox" checked> 形をそろえる（点線が測ったままの形）</label>
     <p class="small" id="tidyNote"></p>
-    <p class="small">そろえたくない壁は、図の壁をタップすると測ったままの向きに戻ります。長さは目安です。正しい長さはアプリで辺を選んで入れてください。</p>
+    <p class="small" id="lockHint">そろえたくない壁は、図の壁をタップすると測ったままの向きに戻ります。長さは目安です。正しい長さはアプリで辺を選んで入れてください。</p>
+    <div class="panel" id="lenBox" hidden>
+      <strong>壁の長さ（cm）</strong>
+      <p class="small">番号は当てた順番です。巻尺で測った長さを入れると、形が変わります。2つは空のままで大丈夫です（残りから計算します）。斜めの壁は、計算まかせにせず長さを入れるほうが正確です。</p>
+      <div class="lens" id="lenList"></div>
+    </div>
     <label for="heightOut">天井の高さ（cm）
       <input id="heightOut" type="number" inputmode="decimal" placeholder="未入力">
     </label>
     <button id="copy" type="button" class="big">結果をコピー</button>
     <textarea id="json" readonly aria-label="結果の文字"></textarea>
     <div class="row">
-      <button id="back" type="button" class="sub">角を足す・直す</button>
+      <button id="back" type="button" class="sub">測る画面にもどる</button>
       <button id="restart" type="button" class="sub">最初から測る</button>
     </div>
   </section>
